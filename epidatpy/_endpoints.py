@@ -1839,7 +1839,8 @@ class EpiDataContext(NowcastMixin):
             :meth:`epidata_meta` to discover available sources.
         signals : StringParam
             One or more signals of the source, as a sequence or a comma-joined
-            string. All signals are sent in a single request per geo type.
+            string. The signals are sent in one request per geo type, or in
+            several when their URL would pass the server's length limit.
         geo_type : StringParam
             One or more geography types (e.g. ``"state"``, ``"hhs"``,
             ``"nation"``). The server accepts one geo type per request, so the

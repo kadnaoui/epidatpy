@@ -26,7 +26,7 @@ from requests import Response, Session, Timeout
 from requests.auth import HTTPBasicAuth
 
 from ._auth import _get_api_key
-from ._constants import HTTP_HEADERS, __version__
+from ._constants import CAST_MAX_URL_LENGTH, HTTP_HEADERS, __version__
 from ._model import (
     ApiVersion,
     CastPostFilter,
@@ -235,8 +235,10 @@ def _request_with_retry(
 
     def call_impl(s: Session) -> Response:
         res = s.get(url, params=params, headers=headers, stream=stream, auth=auth, timeout=REQUEST_TIMEOUT)
-        if res.status_code == 414:
-            # The URL was too long, so send the parameters in the form body instead.
+        # The URL was too long, so send the parameters in the form body instead. The
+        # cast-API endpoints are GET-only and answer a POST with 405, which would hide
+        # the 414: `df()` splits a long cast request instead.
+        if res.status_code == 414 and api_version != "cast":
             return s.post(url, data=params, headers=headers, stream=stream, auth=auth, timeout=REQUEST_TIMEOUT)
         return res
 
@@ -534,6 +536,23 @@ class EpiDataCall:
             return_empty=self._return_empty,
         )
 
+    def _signal_parts(self) -> list[EpiDataCall]:
+        """This cast call split by its signals into calls whose URLs fit the server's limit.
+
+        Empty when the URL already fits, or when a single signal is asked for.
+        """
+        signals = split_list(cast(StringParam, self._params.get("signal") or ""))
+        if len(signals) < 2 or len(self.request_url()) <= CAST_MAX_URL_LENGTH:
+            return []
+        groups: list[list[str]] = [[]]
+        for signal in signals:
+            grown = [*groups[-1], signal]
+            if groups[-1] and len(self._with_param("signal", grown).request_url()) > CAST_MAX_URL_LENGTH:
+                groups.append([signal])
+            else:
+                groups[-1] = grown
+        return [self._with_param("signal", group, return_empty=True) for group in groups]
+
     def _with_param(self, key: str, value: EpiRangeParam | None, *, return_empty: bool | None = None) -> EpiDataCall:
         return EpiDataCall(
             self._base_url,
@@ -745,12 +764,13 @@ class EpiDataCall:
             # `epidata_archive`.
             geo_types = split_list(cast(StringParam, self._params.get("geo_type") or ""))
             if len(geo_types) > 1:
+                parts = [self._with_param("geo_type", g, return_empty=True) for g in geo_types]
+            else:
+                parts = self._signal_parts()
+            if len(parts) > 1:
                 # Fetch all columns: the empty-result check reads `signal` and `geo_type`. Trimmed to `fields` below.
                 frames = [
-                    self._with_param("geo_type", g, return_empty=True).df(
-                        disable_date_parsing=disable_date_parsing, refresh_cache=refresh_cache
-                    )
-                    for g in geo_types
+                    part.df(disable_date_parsing=disable_date_parsing, refresh_cache=refresh_cache) for part in parts
                 ]
                 combined = concat(frames, ignore_index=True)
                 attrs = frames[0].attrs

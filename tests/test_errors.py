@@ -108,3 +108,24 @@ def test_429_without_api_key_points_to_registration(monkeypatch: pytest.MonkeyPa
     with pytest.raises(EpiDataHTTPError) as exc:
         _raise_for_status(_response('{"message": "rate limited"}', 429, "application/json"))
     assert "registration_form" not in str(exc.value)
+
+
+def test_414_from_the_cast_api_is_not_retried_as_a_post() -> None:
+    """The cast-API endpoints are GET-only: a POST would answer 405 and hide the 414 (#123)."""
+
+    class FakeSession:
+        def __init__(self) -> None:
+            self.calls: list[str] = []
+
+        def get(self, url: str, **kwargs: Any) -> Response:
+            self.calls.append("GET")
+            return _response("", 414, "text/plain")
+
+        def post(self, url: str, **kwargs: Any) -> Response:
+            self.calls.append("POST")
+            return _response("", 405, "text/plain")
+
+    session = FakeSession()
+    res = _request_with_retry("https://x/y", {"a": "1"}, session, api_version="cast")  # type: ignore[arg-type]
+    assert res.status_code == 414
+    assert session.calls == ["GET"]
